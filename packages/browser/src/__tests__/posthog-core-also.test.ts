@@ -1642,4 +1642,72 @@ describe('posthog core', () => {
         expect(posthog.webPerformance._forceAllowLocalhost).toBe(false)
         expect(() => posthog.webPerformance._forceAllowLocalhost).not.toThrow()
     })
+
+    describe('register_for_session() — cleared on session rotation', () => {
+        it('clears user-registered session properties when the session rotates due to idle timeout', async () => {
+            const posthog = await createPosthogInstance(uuidv7(), { persistence: 'memory' })
+
+            // Establish a session at the current (fake) time
+            const now = new Date().getTime()
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now)
+
+            posthog.register_for_session({ link_id: 'abc123', flow: 'signup' })
+            expect(posthog.sessionPersistence!.props['link_id']).toBe('abc123')
+            expect(posthog.sessionPersistence!.props['flow']).toBe('signup')
+
+            // Trigger session rotation by advancing past the idle timeout
+            const timeoutMs = posthog.sessionManager!.sessionTimeoutMs
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now + timeoutMs + 1000)
+
+            expect(posthog.sessionPersistence!.props['link_id']).toBeUndefined()
+            expect(posthog.sessionPersistence!.props['flow']).toBeUndefined()
+        })
+
+        it('clears user-registered session properties when session exceeds maximum length', async () => {
+            const posthog = await createPosthogInstance(uuidv7(), { persistence: 'memory' })
+
+            const now = new Date().getTime()
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now)
+
+            posthog.register_for_session({ campaign_source: 'email' })
+            expect(posthog.sessionPersistence!.props['campaign_source']).toBe('email')
+
+            // Trigger rotation by exceeding the 24h session maximum length
+            const maxLengthMs = 24 * 3600 * 1000
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now + maxLengthMs + 1000)
+
+            expect(posthog.sessionPersistence!.props['campaign_source']).toBeUndefined()
+        })
+
+        it('preserves session properties within the same session', async () => {
+            const posthog = await createPosthogInstance(uuidv7(), { persistence: 'memory' })
+
+            const now = new Date().getTime()
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now)
+
+            posthog.register_for_session({ entry_source: 'direct' })
+
+            // A capture well within the session window should not clear properties
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now + 1000)
+            expect(posthog.sessionPersistence!.props['entry_source']).toBe('direct')
+        })
+
+        it('unregister_for_session removes the key and it is not cleared on rotation', async () => {
+            const posthog = await createPosthogInstance(uuidv7(), { persistence: 'memory' })
+
+            const now = new Date().getTime()
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now)
+
+            posthog.register_for_session({ link_id: 'abc', keep_me: 'yes' })
+            posthog.unregister_for_session('link_id')
+
+            const timeoutMs = posthog.sessionManager!.sessionTimeoutMs
+            posthog.sessionManager!.checkAndGetSessionAndWindowId(false, now + timeoutMs + 1000)
+
+            // link_id was manually unregistered — already removed from props and tracking set
+            expect(posthog.sessionPersistence!.props['link_id']).toBeUndefined()
+            // keep_me was still in the tracking set and gets cleared on rotation
+            expect(posthog.sessionPersistence!.props['keep_me']).toBeUndefined()
+        })
+    })
 })

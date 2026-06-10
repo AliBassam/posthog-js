@@ -403,6 +403,7 @@ export class PostHog implements PostHogInterface {
     _initialPageviewCaptured: boolean
     _visibilityStateListener: (() => void) | null
     _personProcessingSetOncePropertiesSent: boolean = false
+    _userSessionPropKeys = new Set<string>()
     _triggered_notifs: any
     compression?: Compression
     __request_queue: QueuedRequestWithOptions[]
@@ -645,6 +646,14 @@ export class PostHog implements PostHogInterface {
         if (!startInCookielessMode) {
             this.sessionManager = new SessionIdManager(this)
             this.sessionPropsManager = new SessionPropsManager(this, this.sessionManager, this.persistence)
+            this.sessionManager.onSessionId((_sessionId, _windowId, changeReason) => {
+                if (changeReason?.activityTimeout || changeReason?.sessionPastMaximumLength) {
+                    this._userSessionPropKeys.forEach((prop) => {
+                        this.sessionPersistence?.unregister(prop)
+                    })
+                    this._userSessionPropKeys.clear()
+                }
+            })
         }
 
         // Conditionally defer extension initialization based on config
@@ -912,7 +921,7 @@ export class PostHog implements PostHogInterface {
         // we don't support IE11 anymore, so performance.now is safe
         // eslint-disable-next-line compat/compat
         const taskInitTiming = Math.round(performance.now() - initStartTime)
-        this.register_for_session({
+        this.sessionPersistence?.register({
             [SDK_DEBUG_EXTENSIONS_INIT_METHOD]: this.config.__preview_deferred_init_extensions
                 ? 'deferred'
                 : 'synchronous',
@@ -1710,6 +1719,7 @@ export class PostHog implements PostHogInterface {
      * @param {Object} properties An associative array of properties to store about the user
      */
     register_for_session(properties: Properties): void {
+        Object.keys(properties).forEach((key) => this._userSessionPropKeys.add(key))
         this.sessionPersistence?.register(properties)
     }
 
@@ -1756,6 +1766,7 @@ export class PostHog implements PostHogInterface {
      * @param {String} property The name of the session super property to remove
      */
     unregister_for_session(property: string): void {
+        this._userSessionPropKeys.delete(property)
         this.sessionPersistence?.unregister(property)
     }
 
@@ -2791,6 +2802,7 @@ export class PostHog implements PostHogInterface {
         this.consent.reset()
         this.persistence?.clear()
         this.sessionPersistence?.clear()
+        this._userSessionPropKeys.clear()
 
         if (!isUndefined(recordingRemoteConfig)) {
             this.persistence?.register({ [SESSION_RECORDING_REMOTE_CONFIG]: recordingRemoteConfig })
